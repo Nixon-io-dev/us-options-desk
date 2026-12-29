@@ -1,0 +1,101 @@
+name: Manual Backfill, Public History & DuckDB Verify
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_public_history:
+        description: "Build public SPY/QQQ/IWM 2019-2025 replay & benchmark JSONs (no Alpaca key needed)"
+        type: boolean
+        default: true
+      run_alpaca_backfill:
+        description: "Run Alpaca historical Put/Call backfill & rebuild sector/wheel JSONs"
+        type: boolean
+        default: false
+      end_date:
+        description: "Optional end date YYYY-MM-DD (defaults to latest completed US trading day)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+
+      - name: Install DuckDB
+        run: pip install -r requirements.txt
+
+      - name: Build public historical replay & benchmark JSONs (SPY/QQQ/IWM/BOXX)
+        if: inputs.build_public_history
+        env:
+          US_OPTIONS_GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 collector/history.py --download
+          python3 - <<'EOF'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, "collector")
+          from snapshot import ROOT
+          from storage import open_store
+
+          store = open_store()
+          for name in ("replay-spy.json", "replay-qqq.json", "replay-iwm.json", "benchmarks.json", "long-spy.json", "long-qqq.json"):
+              p = ROOT / name
+              if p.exists():
+                  uri = store.write_bytes(f"artifacts/{name}", p.read_bytes(), content_type="application/json")
+                  print("Uploaded", uri, flush=True)
+          EOF
+
+      - name: Run Alpaca historical backfill & sector/wheel rebuild
+        if: inputs.run_alpaca_backfill
+        env:
+          US_OPTIONS_GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+        run: |
+          ARGS=("post-close" "--force")
+          if [ -n "${{ inputs.end_date }}" ]; then
+            ARGS+=("--end" "${{ inputs.end_date }}")
+          fi
+          python3 collector/collector.py "${ARGS[@]}"
+
+      - name: Fetch cached UI bundle & redeploy Pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          US_OPTIONS_GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p _site_ui
+          gh release download live-data -p web-dist.tar.gz -D /tmp --clobber
+          tar -xzf /tmp/web-dist.tar.gz -C _site_ui
+          python3 collector/collector.py export-site --ui-dir _site_ui --out-dir _site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

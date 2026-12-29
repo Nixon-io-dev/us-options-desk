@@ -1,0 +1,11 @@
+.local/
+__pycache__/
+*.pyc
+.env
+.env.*
+alpaca.env
+web/node_modules/
+web/dist/
+_site/
+_site_ui/
+/tmp/

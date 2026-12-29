@@ -1,0 +1,75 @@
+name: Deploy Web UI & Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "collector/**"
+      - ".github/workflows/deploy-web.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements.txt
+
+      - name: Install Python deps & run tests
+        run: |
+          pip install -r requirements.txt
+          python3 -m unittest discover -s collector -v
+
+      - name: Build static Options UI
+        working-directory: web
+        run: |
+          npm ci
+          npx vite build
+
+      - name: Cache built UI bundle in live-data Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tar -czf web-dist.tar.gz -C web/dist .
+          if ! gh release view live-data >/dev/null 2>&1; then
+            gh release create live-data --title "US Options Storage (live-data)" --notes "Automated live data & UI bundle"
+          fi
+          gh release upload live-data web-dist.tar.gz --clobber
+
+      - name: Assemble static site with latest stored snapshots
+        env:
+          US_OPTIONS_GH_REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 collector/collector.py export-site --ui-dir web/dist --out-dir _site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
