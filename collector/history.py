@@ -25,9 +25,17 @@ def verified(path, meta):
 
 
 def inputs(symbol, download):
+    import os
+
+    DIRECTORY.mkdir(parents=True, exist_ok=True)
     manifest = DIRECTORY / "tree.json"
     if download and not manifest.exists():
-        with urlopen(f"https://api.github.com/repos/{REPO}/git/trees/{REV}?recursive=1", timeout=60) as r:
+        headers = {"User-Agent": "us-options-desk", "Accept": "application/vnd.github+json"}
+        token = os.environ.get("GITHUB_TOKEN", "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = Request(f"https://api.github.com/repos/{REPO}/git/trees/{REV}?recursive=1", headers=headers)
+        with urlopen(req, timeout=60) as r:
             manifest.write_bytes(r.read())
     tree = json.loads(manifest.read_text())
     if tree["sha"] != REV:
