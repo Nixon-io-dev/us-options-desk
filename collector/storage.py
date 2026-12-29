@@ -373,16 +373,20 @@ class GitHubReleaseStore:
                 if p.startswith("date=") and len(p) >= 12:
                     ym = p[5:12]
                     break
-            return f"archive-{ym}", rest.replace("/", "__")
+            return f"archive-{ym}", rest.replace("/", "__").replace("=", "--eq--")
         if clean.startswith("history/"):
-            return "history-data", clean.replace("/", "__")
-        return "live-data", clean.replace("/", "__")
+            return "history-data", clean.replace("/", "__").replace("=", "--eq--")
+        return "live-data", clean.replace("/", "__").replace("=", "--eq--")
 
     @staticmethod
     def _unroute_asset(tag: str, asset_name: str) -> str:
+        decoded = asset_name.replace("--eq--", "=").replace("__", "/")
+        # Backward compatibility for assets uploaded before '--eq--' encoding (GitHub maps '=' to '.').
+        for prefix in ("date.", "symbol.", "side."):
+            decoded = decoded.replace(prefix, prefix[:-1] + "=")
         if tag.startswith("archive-"):
-            return "archive/intraday/" + asset_name.replace("__", "/")
-        return asset_name.replace("__", "/")
+            return "archive/intraday/" + decoded
+        return decoded
 
     def _local_cache_path(self, key: str) -> Path:
         p = self.cache_dir / key.lstrip("/")
@@ -428,8 +432,9 @@ class GitHubReleaseStore:
         raise RuntimeError(f"GitHub Release lookup failed for {tag}: HTTP {status}")
 
     def _find_asset(self, rel: dict[str, Any], asset_name: str) -> dict[str, Any] | None:
+        legacy_name = asset_name.replace("--eq--", ".")
         for asset in rel.get("assets") or []:
-            if asset.get("name") == asset_name:
+            if asset.get("name") in (asset_name, legacy_name):
                 return asset
         return None
 
