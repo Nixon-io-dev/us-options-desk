@@ -331,6 +331,9 @@ class GitHubReleaseStore:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._request_fn = request_fn or self._default_request
         self._release_cache: dict[str, dict[str, Any]] = {}
+        import threading
+
+        self._lock = threading.RLock()
 
     @staticmethod
     def _default_request(
@@ -394,42 +397,43 @@ class GitHubReleaseStore:
         return p
 
     def _get_release(self, tag: str, *, create: bool = False) -> dict[str, Any] | None:
-        if tag in self._release_cache:
-            return self._release_cache[tag]
-        status, raw = self._request_fn(
-            "GET",
-            f"{self.api_base}/repos/{self.repo}/releases/tags/{tag}",
-            self._headers(),
-            None,
-        )
-        if status == 200:
-            rel = json.loads(raw.decode("utf-8"))
-            self._release_cache[tag] = rel
-            return rel
-        if status == 404 and not create:
-            return None
-        if status == 404 and create:
-            payload = json.dumps(
-                {
-                    "tag_name": tag,
-                    "name": f"US Options Storage ({tag})",
-                    "body": "Automated Parquet & JSON data storage managed by us-options collector.",
-                    "draft": False,
-                    "prerelease": False,
-                }
-            ).encode("utf-8")
-            c_status, c_raw = self._request_fn(
-                "POST",
-                f"{self.api_base}/repos/{self.repo}/releases",
-                self._headers(content_type="application/json"),
-                payload,
+        with self._lock:
+            if tag in self._release_cache:
+                return self._release_cache[tag]
+            status, raw = self._request_fn(
+                "GET",
+                f"{self.api_base}/repos/{self.repo}/releases/tags/{tag}",
+                self._headers(),
+                None,
             )
-            if c_status in (200, 201):
-                rel = json.loads(c_raw.decode("utf-8"))
+            if status == 200:
+                rel = json.loads(raw.decode("utf-8"))
                 self._release_cache[tag] = rel
                 return rel
-            raise RuntimeError(f"Failed to create GitHub Release {tag}: HTTP {c_status}")
-        raise RuntimeError(f"GitHub Release lookup failed for {tag}: HTTP {status}")
+            if status == 404 and not create:
+                return None
+            if status == 404 and create:
+                payload = json.dumps(
+                    {
+                        "tag_name": tag,
+                        "name": f"US Options Storage ({tag})",
+                        "body": "Automated Parquet & JSON data storage managed by us-options collector.",
+                        "draft": False,
+                        "prerelease": False,
+                    }
+                ).encode("utf-8")
+                c_status, c_raw = self._request_fn(
+                    "POST",
+                    f"{self.api_base}/repos/{self.repo}/releases",
+                    self._headers(content_type="application/json"),
+                    payload,
+                )
+                if c_status in (200, 201):
+                    rel = json.loads(c_raw.decode("utf-8"))
+                    self._release_cache[tag] = rel
+                    return rel
+                raise RuntimeError(f"Failed to create GitHub Release {tag}: HTTP {c_status}")
+            raise RuntimeError(f"GitHub Release lookup failed for {tag}: HTTP {status}")
 
     def _find_asset(self, rel: dict[str, Any], asset_name: str) -> dict[str, Any] | None:
         legacy_name = asset_name.replace("--eq--", ".")
@@ -439,23 +443,26 @@ class GitHubReleaseStore:
         return None
 
     def exists(self, key: str) -> bool:
-        tag, asset_name = self._route_key(key)
-        rel = self._get_release(tag, create=False)
-        if not rel:
-            return False
-        return self._find_asset(rel, asset_name) is not None
+        with self._lock:
+            tag, asset_name = self._route_key(key)
+            rel = self._get_release(tag, create=False)
+            if not rel:
+                return False
+            return self._find_asset(rel, asset_name) is not None
 
     def read_bytes(self, key: str) -> bytes | None:
-        tag, asset_name = self._route_key(key)
-        rel = self._get_release(tag, create=False)
-        if not rel:
-            return None
-        asset = self._find_asset(rel, asset_name)
-        if not asset:
-            return None
+        with self._lock:
+            tag, asset_name = self._route_key(key)
+            rel = self._get_release(tag, create=False)
+            if not rel:
+                return None
+            asset = self._find_asset(rel, asset_name)
+            if not asset:
+                return None
+            asset_url = asset["url"]
         status, raw = self._request_fn(
             "GET",
-            asset["url"],
+            asset_url,
             self._headers(accept="application/octet-stream"),
             None,
         )
@@ -468,34 +475,35 @@ class GitHubReleaseStore:
     def write_bytes(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:
         from urllib.parse import quote
 
-        tag, asset_name = self._route_key(key)
-        rel = self._get_release(tag, create=True)
-        assert rel is not None
-        existing = self._find_asset(rel, asset_name)
-        if existing:
-            d_status, _ = self._request_fn(
-                "DELETE",
-                existing["url"],
-                self._headers(),
-                None,
-            )
-            if d_status not in (200, 204, 404):
-                raise RuntimeError(f"Failed to replace asset {asset_name}: HTTP {d_status}")
-            rel["assets"] = [a for a in (rel.get("assets") or []) if a.get("id") != existing.get("id")]
+        with self._lock:
+            tag, asset_name = self._route_key(key)
+            rel = self._get_release(tag, create=True)
+            assert rel is not None
+            existing = self._find_asset(rel, asset_name)
+            if existing:
+                d_status, _ = self._request_fn(
+                    "DELETE",
+                    existing["url"],
+                    self._headers(),
+                    None,
+                )
+                if d_status not in (200, 204, 404):
+                    raise RuntimeError(f"Failed to replace asset {asset_name}: HTTP {d_status}")
+                rel["assets"] = [a for a in (rel.get("assets") or []) if a.get("id") != existing.get("id")]
 
-        upload_base = rel["upload_url"].split("{", 1)[0]
-        upload_url = f"{upload_base}?name={quote(asset_name)}"
-        u_status, u_raw = self._request_fn(
-            "POST",
-            upload_url,
-            self._headers(content_type=content_type),
-            data,
-        )
-        if u_status not in (200, 201):
-            raise RuntimeError(f"Failed to upload asset {asset_name}: HTTP {u_status}")
-        uploaded = json.loads(u_raw.decode("utf-8"))
-        rel.setdefault("assets", []).append(uploaded)
-        return f"gh://{self.repo}/{tag}/{asset_name}"
+            upload_base = rel["upload_url"].split("{", 1)[0]
+            upload_url = f"{upload_base}?name={quote(asset_name)}"
+            u_status, u_raw = self._request_fn(
+                "POST",
+                upload_url,
+                self._headers(content_type=content_type),
+                data,
+            )
+            if u_status not in (200, 201):
+                raise RuntimeError(f"Failed to upload asset {asset_name}: HTTP {u_status}")
+            uploaded = json.loads(u_raw.decode("utf-8"))
+            rel.setdefault("assets", []).append(uploaded)
+            return f"gh://{self.repo}/{tag}/{asset_name}"
 
     def read_json(self, key: str, default: Any = None) -> Any:
         raw = self.read_bytes(key)

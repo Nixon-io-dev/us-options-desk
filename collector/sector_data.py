@@ -166,6 +166,15 @@ def sync_corporate_actions(store: Any, headers: dict[str, str], start: str, end:
     return events
 
 
+def _sip_end_param(end_day: str) -> str:
+    """Return an RFC3339 end timestamp for end_day that stays outside Alpaca's 15-min recent-SIP restriction."""
+    from datetime import timezone
+
+    target = datetime.fromisoformat(f"{end_day}T21:15:00+00:00")
+    safe_now = datetime.now(timezone.utc) - timedelta(minutes=20)
+    return min(target, safe_now).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def sync_holding_prices(store: Any, headers: dict[str, str], end: str) -> dict[str, dict[str, float]]:
     """Incrementally update long-term adjusted close prices for buy-and-hold benchmarks."""
     existing_rows = store.read_parquet(holding_parquet_key())
@@ -183,7 +192,7 @@ def sync_holding_prices(store: Any, headers: dict[str, str], end: str) -> dict[s
             "/v2/stocks/bars",
             dict(
                 start=HOLDING_START,
-                end=end,
+                end=_sip_end_param(end),
                 timeframe="1Day",
                 limit=10000,
                 symbols=",".join(SYMS),
@@ -217,7 +226,8 @@ def fetch(
 ) -> dict[str, Any]:
     """Incrementally fetch stock bars and option daily bars into ZSTD Parquet."""
     store = store or open_store()
-    cfg = dict(start=start, end=end, timeframe="1Day", limit=10000)
+    bars_end = _sip_end_param(end)
+    cfg = dict(start=start, end=bars_end, timeframe="1Day", limit=10000)
 
     # 1. Sync stock bars (refresh adjusted series when end advances so dividend adjustments stay exact).
     bars = {} if force else _load_existing_stock_bars(store, symbol)
@@ -307,7 +317,7 @@ def fetch(
         )
         for page in _pages(
             "/v1beta1/options/bars",
-            dict(start=batch_start, end=end, timeframe="1Day", limit=10000, symbols=",".join(batch)),
+            dict(start=batch_start, end=bars_end, timeframe="1Day", limit=10000, symbols=",".join(batch)),
             headers,
         ):
             for code, records in (page.get("bars") or {}).items():
