@@ -208,6 +208,10 @@ class TestCollectorIntradayAndPostClose(unittest.TestCase):
                 self.assertFalse(r1["skipped"])
                 self.assertEqual(r1["archived"], "archive/intraday/date=2026-12-28/snap_1000.parquet")
 
+                repeat = collector.run_intraday(st, now=et(28, 10, 4), headers={})
+                self.assertTrue(repeat["republish"])
+                self.assertEqual(st.read_json("live/status.json")["collectionSlots"], ["10:00"])
+
                 # 10:05 updates live but does NOT overwrite 1000 archive.
                 with patch.object(
                     collector,
@@ -226,6 +230,11 @@ class TestCollectorIntradayAndPostClose(unittest.TestCase):
                     r3 = collector.run_intraday(st, now=et(28, 10, 30), headers={})
                     self.assertEqual(r3["archived"], "archive/intraday/date=2026-12-28/snap_1030.parquet")
 
+                collector.run_intraday(st, now=et(28, 16, 1), headers={})
+                status = st.read_json("live/status.json")
+                self.assertEqual(status["collectionSlots"], ["10:00", "10:05", "10:30"])
+                self.assertEqual(status["collectionDay"], "2026-12-28")
+                self.assertFalse(status["active"])
                 report = collector.run_verify(st)
                 self.assertEqual(report["archiveFileCount"], 2)
                 self.assertEqual(report["recentArchiveDays"][0]["rows"], len(desk.SYMBOLS) * 2)
@@ -457,7 +466,10 @@ class TestGitHubReleaseStoreAndStaticExport(unittest.TestCase):
             self.assertTrue(exported["hasSnapshot"])
             self.assertIn("sector.json", exported["artifacts"])
             self.assertEqual(exported["archiveFiles"], 1)
-            self.assertEqual(json.loads((out_dir / "status.json").read_text())["mode"], "static")
+            published = json.loads((out_dir / "status.json").read_text())
+            self.assertEqual(published["mode"], "static")
+            self.assertEqual(published["archiveSlots"]["2026-12-28"], ["10:00"])
+            self.assertEqual(published["sessions"][0][0], HOURS[0][0].isoformat())
             self.assertTrue((out_dir / "index.html").exists())
             self.assertTrue((out_dir / ".nojekyll").exists())
 

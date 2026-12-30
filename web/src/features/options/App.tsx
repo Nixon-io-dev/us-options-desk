@@ -2,15 +2,13 @@ import { useEffect, useState } from 'react'
 import { Desk } from './Desk'
 import type { Snapshot } from './engine'
 import { age, et } from './format'
+import { marketState, staleQuote, type CalendarStatus } from './market'
 
-interface Status {
+interface Status extends CalendarStatus {
   version: string
-  active: boolean | null
-  next: string | null
   running: boolean
   retryAfter: number
   error: string
-  mode?: string
 }
 
 async function read<T>(url: string, manual = false): Promise<T> {
@@ -32,6 +30,10 @@ export function App() {
   const [offline, setOffline] = useState(false)
   const [manual, request] = useState(false)
   useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 5000)
+    return () => window.clearInterval(timer)
+  }, [])
+  useEffect(() => {
     let stop = false
     let timer: number
     async function poll(submit = false) {
@@ -45,9 +47,13 @@ export function App() {
           try {
             const fresh = await read<Snapshot>('./snapshot.json')
             if (stop) return
+            if (fresh.updated !== state.version) throw new Error('Version mismatch')
             setData(fresh)
           } catch {
-            // Snapshot may not exist yet before the very first scheduled collection.
+            if (stop) return
+            setOffline(true)
+            delay = 5000
+            return
           }
         }
         setOffline(false)
@@ -78,24 +84,25 @@ export function App() {
   }
   const busy = manual || (status.running && !offline)
   const error = offline ? '服务连接中断，正在重试' : status.error
-  const market = status.active == null ? '交易日历待确认' : status.active ? '交易中' : '休市'
+  const { active, next, summary } = marketState(status, now)
+  const market = active == null ? '交易日历待确认' : active ? '交易中' : '休市'
   const source =
     data.source === 'iexTrade' ? 'IEX 成交' : data.source === 'iexDaily' ? 'IEX 日线' : '历史日线'
   const monitor = (symbol: string) => {
     const selected = data.latest[symbol]
     const times = selected ? [selected] : Object.values(data.latest)
     const latest = times.sort().at(-1)!
-    const stale = times.some((t) => now - Date.parse(t) > 600000) && status.active
+    const stale = staleQuote(active, now, data.updated, times)
     return (
       <>
         <div className="monitor card">
           <div className="market">
-            <b className={status.active ? 'green' : ''}>
+            <b className={active ? 'green' : ''}>
               <i />
               {market}
             </b>
             <span>
-              盘中每 5 分钟{status.next && !offline && !busy && ' · 下次 ' + et(status.next, false)}
+              {next && (active ? '收盘 ' : '下次开盘 ') + et(next, false)}
             </span>
           </div>
           <div className="fresh">
@@ -103,7 +110,10 @@ export function App() {
               {selected && symbol + ' '}最新指示报价 {et(latest)} · 距今 {age(latest, now)}
             </b>
             <span>
-              美东采集完成 {et(data.updated)} · 标的 {source}
+              美东最近成功 {et(data.updated)} · 标的 {source}
+            </span>
+            <span>
+              {summary && summary + ' · '}目标每 5 分钟
             </span>
           </div>
           <button
@@ -135,12 +145,15 @@ export function App() {
           </button>
         </div>
         <div role="status">
+          {stale && (
+            <p role="alert" className="warn"><strong className="red">
+              {selected ? symbol : '部分标的'} 报价或快照已超 10 分钟，当前展示旧数据。
+            </strong></p>
+          )}
           {error && !busy ? (
             <p className="warn">{error}，保留上次可用快照。</p>
           ) : busy ? (
             <p className="sync-note">正在核对 ETF 报价，完成前继续显示上次快照。</p>
-          ) : stale ? (
-            <p className="warn">{selected ? symbol : '部分标的'} 最新指示报价已超过 10 分钟，请核实行情。</p>
           ) : null}
         </div>
       </>

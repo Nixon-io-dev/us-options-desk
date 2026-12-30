@@ -1,0 +1,53 @@
+name: Session clock and Pages watchdog
+on:
+  schedule:
+    - cron: "17,47 11-20 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: session-clock
+  cancel-in-progress: false
+
+jobs:
+  morning:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [dispatch, watch]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Morning session
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+        run: python3 -u collector/session_clock.py morning ${{ matrix.role }}
+
+  afternoon:
+    needs: morning
+    if: "!cancelled() && github.ref == 'refs/heads/main'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [dispatch, watch]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Afternoon session
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
+        run: python3 -u collector/session_clock.py afternoon ${{ matrix.role }}

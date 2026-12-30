@@ -47,6 +47,7 @@ jobs:
       - name: Build static Options UI
         working-directory: web
         run: |
+          node --experimental-strip-types tests/market.test.mjs
           npm ci
           npx vite build
 
@@ -62,6 +63,9 @@ jobs:
 
       - name: Assemble static site with latest stored snapshots
         env:
+          SEED_SESSIONS: ${{ secrets.APCA_API_KEY_ID != '' && secrets.APCA_API_SECRET_KEY != '' && '1' || '0' }}
+          APCA_API_KEY_ID: ${{ secrets.APCA_API_KEY_ID }}
+          APCA_API_SECRET_KEY: ${{ secrets.APCA_API_SECRET_KEY }}
           US_OPTIONS_GH_REPO: ${{ github.repository }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

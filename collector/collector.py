@@ -79,6 +79,8 @@ def run_intraday(
     now_et = (now or datetime.now(NY)).astimezone(NY)
     prev_status = store.read_json(LIVE_STATUS_KEY, default={}) or {}
     prev_snapshot = store.read_json(LIVE_SNAPSHOT_KEY, default=None)
+    progress = {key: prev_status[key] for key in ("sessions", "collectionDay", "collectionSlots")
+                if key in prev_status}
 
     try:
         hdrs = headers if headers is not None else credentials(ROOT / "alpaca.env")
@@ -89,6 +91,7 @@ def run_intraday(
             is_fatal=_is_fatal_feed_error,
         )
         active, due = schedule(hours, now_et, now_et if force else None)
+        progress["sessions"] = [[a.isoformat(), b.isoformat()] for a, b in hours]
     except Exception as exc:
         msg = "无法获取交易日历 · " + failure(exc)
         consecutive = int(prev_status.get("consecutiveFailures", 0)) + 1
@@ -103,6 +106,7 @@ def run_intraday(
             "lastSuccess": prev_status.get("lastSuccess"),
             "lastArchive": prev_status.get("lastArchive"),
             "consecutiveFailures": consecutive,
+            **progress,
             "mode": "cloud",
         }
         store.write_json(LIVE_STATUS_KEY, status)
@@ -133,11 +137,21 @@ def run_intraday(
                 "lastSuccess": prev_status.get("lastSuccess"),
                 "lastArchive": prev_status.get("lastArchive"),
                 "consecutiveFailures": 0,
+                **progress,
                 "mode": "cloud",
             }
             store.write_json(LIVE_STATUS_KEY, status)
         print(f"[collector:intraday] market closed (next={next_iso}), skipped.", flush=True)
         return {"skipped": True, "active": False, "next": next_iso}
+
+    slot = now_et.replace(minute=now_et.minute // 5 * 5, second=0, microsecond=0)
+    day = now_et.date().isoformat()
+    slots = progress.get("collectionSlots", []) if progress.get("collectionDay") == day else []
+    if (not force and active and slot.strftime("%H:%M") in slots and prev_snapshot
+            and prev_snapshot["updated"] == prev_status.get("version") and not prev_status.get("error")):
+        # A deployment can fail after collection. Republish without hitting the feed twice.
+        print("[collector:intraday] slot complete, republishing snapshot", flush=True)
+        return {"skipped": True, "active": True, "republish": True}
 
     try:
         rows = with_retry(
@@ -163,7 +177,10 @@ def run_intraday(
                 store.write_parquet(slot_key, parquet_rows, INTRADAY_COLUMNS)
                 archived_key = slot_key
 
-        next_due = (now_et + INTERVAL).isoformat() if active else (due.isoformat() if due else None)
+        if active:
+            progress.update(collectionDay=day, collectionSlots=sorted(set(slots) | {slot.strftime("%H:%M")}))
+            _, due = schedule(hours, now_et, slot)
+        next_due = due.isoformat() if due else None
         status = {
             "version": data["updated"],
             "active": active,
@@ -178,6 +195,7 @@ def run_intraday(
             "symbols": len(data["prices"]),
             "puts": len(data["puts"]),
             "calls": len(data["calls"]),
+            **progress,
             "mode": "cloud",
         }
         store.write_json(LIVE_STATUS_KEY, status)
@@ -218,6 +236,7 @@ def run_intraday(
             "lastSuccess": prev_status.get("lastSuccess"),
             "lastArchive": prev_status.get("lastArchive"),
             "consecutiveFailures": consecutive,
+            **progress,
             "mode": "cloud",
         }
         store.write_json(LIVE_STATUS_KEY, status)
@@ -388,7 +407,10 @@ def export_static_site(store: Any, ui_dir: Path, out_dir: Path) -> dict[str, Any
         "error": "等待首次云端采集（请先在仓库 Settings -> Secrets 配置 Alpaca Paper API 密钥）",
     }
     status = dict(status, mode="static")
-    (out_dir / "status.json").write_bytes(encode(status))
+    # Seed the public calendar on UI deployments, even before the first live run.
+    if os.environ.get("SEED_SESSIONS") == "1":
+        hours = with_retry(lambda: calendar(datetime.now(NY).date(), credentials(ROOT / "alpaca.env")))
+        status["sessions"] = [[a.isoformat(), b.isoformat()] for a, b in hours]
     if snap_bytes is not None:
         (out_dir / "snapshot.json").write_bytes(snap_bytes)
 
@@ -418,6 +440,19 @@ def export_static_site(store: Any, ui_dir: Path, out_dir: Path) -> dict[str, Any
         parts = k.split("/")
         day = next((p.split("=", 1)[1] for p in parts if p.startswith("date=")), "unknown")
         by_day.setdefault(day, []).append(parts[-1])
+    # Count actual regular-session files only, excluding forced overnight snapshots.
+    status["archiveSlots"] = {}
+    for start, end in status.get("sessions", []):
+        day = start[:10]
+        files = set(by_day.get(day, []))
+        slot = datetime.fromisoformat(start)
+        found = []
+        while slot < datetime.fromisoformat(end):
+            if f"snap_{slot:%H%M}.parquet" in files:
+                found.append(slot.strftime("%H:%M"))
+            slot += timedelta(minutes=30)
+        status["archiveSlots"][day] = found
+    (out_dir / "status.json").write_bytes(encode(status))
     archive_index = {
         "store": store.kind,
         "totalFiles": len(archive_keys),

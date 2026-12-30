@@ -2,11 +2,14 @@ name: Intraday 5m Refresh & 30m Parquet Archive
 
 on:
   schedule:
-    # Covers 09:30-16:00 America/New_York across both EDT (13:30-20:00 UTC) and EST (14:30-21:00 UTC).
-    # collector.py checks Alpaca /v2/calendar and exits cleanly in ~2s outside regular trading hours.
-    - cron: "*/5 13-21 * * 1-5"
+    # Independent fallback if the session clock never starts.
+    - cron: "23 13-20 * * 1-5"
   workflow_dispatch:
     inputs:
+      recovery:
+        description: "Flag a missed publication and request a recovery"
+        type: boolean
+        default: false
       force:
         description: "Force collection outside regular trading hours"
         type: boolean
@@ -22,9 +25,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  missed-publication:
+    if: inputs.recovery
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: |
+          echo "::error::Pages check failed or snapshot stale. Recovery requested in collect-and-publish."
+          exit 1
+
   collect-and-publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 9
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

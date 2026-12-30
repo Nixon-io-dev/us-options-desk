@@ -1,0 +1,17 @@
+name: Pre-arm session clock
+on:
+  workflow_dispatch:
+permissions:
+  actions: write
+jobs:
+  delay:
+    if: github.ref == 'refs/heads/main'
+    environment: desk-opening-delay
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Start session clock after environment wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run session.yml --ref main
