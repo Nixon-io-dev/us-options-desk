@@ -353,6 +353,32 @@ class GitHubReleaseStore:
         except HTTPError as err:
             return err.code, err.read()
 
+    def _request(
+        self,
+        method: str,
+        url: str,
+        headers: dict[str, str],
+        body: bytes | None = None,
+        timeout: int = 120,
+    ) -> tuple[int, bytes]:
+        import time
+        from urllib.error import URLError
+
+        delays = (1.0, 3.0)
+        for attempt in range(len(delays) + 1):
+            try:
+                status, raw = self._request_fn(method, url, headers, body, timeout)
+            except (URLError, TimeoutError, OSError):
+                if attempt >= len(delays):
+                    raise
+                time.sleep(delays[attempt])
+                continue
+            if status in (429, 500, 502, 503, 504) and attempt < len(delays):
+                time.sleep(delays[attempt])
+                continue
+            return status, raw
+        raise RuntimeError("unreachable retry state")
+
     def _headers(self, accept: str = "application/vnd.github+json", content_type: str | None = None) -> dict[str, str]:
         h = {
             "Authorization": f"Bearer {self.token}",
@@ -400,7 +426,7 @@ class GitHubReleaseStore:
         with self._lock:
             if tag in self._release_cache:
                 return self._release_cache[tag]
-            status, raw = self._request_fn(
+            status, raw = self._request(
                 "GET",
                 f"{self.api_base}/repos/{self.repo}/releases/tags/{tag}",
                 self._headers(),
@@ -422,7 +448,7 @@ class GitHubReleaseStore:
                         "prerelease": False,
                     }
                 ).encode("utf-8")
-                c_status, c_raw = self._request_fn(
+                c_status, c_raw = self._request(
                     "POST",
                     f"{self.api_base}/repos/{self.repo}/releases",
                     self._headers(content_type="application/json"),
@@ -460,7 +486,7 @@ class GitHubReleaseStore:
             if not asset:
                 return None
             asset_url = asset["url"]
-        status, raw = self._request_fn(
+        status, raw = self._request(
             "GET",
             asset_url,
             self._headers(accept="application/octet-stream"),
@@ -480,29 +506,61 @@ class GitHubReleaseStore:
             rel = self._get_release(tag, create=True)
             assert rel is not None
             existing = self._find_asset(rel, asset_name)
-            if existing:
-                d_status, _ = self._request_fn(
-                    "DELETE",
-                    existing["url"],
-                    self._headers(),
-                    None,
-                )
-                if d_status not in (200, 204, 404):
-                    raise RuntimeError(f"Failed to replace asset {asset_name}: HTTP {d_status}")
-                rel["assets"] = [a for a in (rel.get("assets") or []) if a.get("id") != existing.get("id")]
-
             upload_base = rel["upload_url"].split("{", 1)[0]
-            upload_url = f"{upload_base}?name={quote(asset_name)}"
-            u_status, u_raw = self._request_fn(
+
+            if not existing:
+                upload_url = f"{upload_base}?name={quote(asset_name)}"
+                u_status, u_raw = self._request(
+                    "POST",
+                    upload_url,
+                    self._headers(content_type=content_type),
+                    data,
+                )
+                if u_status not in (200, 201):
+                    raise RuntimeError(f"Failed to upload asset {asset_name}: HTTP {u_status}")
+                uploaded = json.loads(u_raw.decode("utf-8"))
+                rel.setdefault("assets", []).append(uploaded)
+                return f"gh://{self.repo}/{tag}/{asset_name}"
+
+            # Safe replacement: upload to a staging name first so the existing asset stays intact
+            # if the upload fails mid-flight. Only delete and PATCH rename after upload succeeds.
+            staging_name = f"staging__{asset_name}"
+            stale = self._find_asset(rel, staging_name)
+            if stale:
+                self._request("DELETE", stale["url"], self._headers(), None)
+                rel["assets"] = [a for a in (rel.get("assets") or []) if a.get("id") != stale.get("id")]
+
+            upload_url = f"{upload_base}?name={quote(staging_name)}"
+            u_status, u_raw = self._request(
                 "POST",
                 upload_url,
                 self._headers(content_type=content_type),
                 data,
             )
             if u_status not in (200, 201):
-                raise RuntimeError(f"Failed to upload asset {asset_name}: HTTP {u_status}")
+                raise RuntimeError(f"Failed to upload staging asset {staging_name}: HTTP {u_status}")
             uploaded = json.loads(u_raw.decode("utf-8"))
-            rel.setdefault("assets", []).append(uploaded)
+
+            d_status, _ = self._request("DELETE", existing["url"], self._headers(), None)
+            if d_status not in (200, 204, 404):
+                # Best-effort cleanup of staging asset if deleting old asset failed.
+                self._request("DELETE", uploaded["url"], self._headers(), None)
+                raise RuntimeError(f"Failed to replace asset {asset_name}: HTTP {d_status}")
+            rel["assets"] = [a for a in (rel.get("assets") or []) if a.get("id") != existing.get("id")]
+
+            p_status, p_raw = self._request(
+                "PATCH",
+                uploaded["url"],
+                self._headers(content_type="application/json"),
+                json.dumps({"name": asset_name}).encode("utf-8"),
+            )
+            if p_status in (200, 201):
+                renamed = json.loads(p_raw.decode("utf-8"))
+                rel.setdefault("assets", []).append(renamed)
+            else:
+                # Keep staging record so recovery can rename it rather than silently losing it.
+                rel.setdefault("assets", []).append(uploaded)
+                raise RuntimeError(f"Failed to rename staging asset {staging_name} -> {asset_name}: HTTP {p_status}")
             return f"gh://{self.repo}/{tag}/{asset_name}"
 
     def read_json(self, key: str, default: Any = None) -> Any:
@@ -518,7 +576,7 @@ class GitHubReleaseStore:
     def _list_releases(self) -> list[dict[str, Any]]:
         releases: list[dict[str, Any]] = []
         for page in range(1, 20):
-            status, raw = self._request_fn(
+            status, raw = self._request(
                 "GET",
                 f"{self.api_base}/repos/{self.repo}/releases?per_page=100&page={page}",
                 self._headers(),
@@ -551,6 +609,8 @@ class GitHubReleaseStore:
         for rel in releases:
             tag = rel.get("tag_name", "")
             for asset in rel.get("assets") or []:
+                if asset["name"].startswith("staging__"):
+                    continue
                 key = self._unroute_asset(tag, asset["name"])
                 if not clean_prefix or key.startswith(clean_prefix):
                     keys.append(key)

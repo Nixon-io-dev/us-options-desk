@@ -45,6 +45,8 @@ export function History({
   const [failure, fail] = useState('')
   const days = data[symbol]
   useEffect(() => {
+    const needsReplay = ['collateral', 'multi', 'put', 'leaps', 'pmcc'].includes(modeTab)
+    if (!needsReplay) return
     let stop = false
     async function load(id: string, file: string) {
       const local = document.getElementById(id)
@@ -53,31 +55,37 @@ export function History({
       if (!r.ok) throw Error(file)
       return r.json()
     }
-    Promise.all(['SPY', 'QQQ'].map(async (t) => [t, await load('history-' + t, 'replay-' + t.toLowerCase())]))
-      .then((entries) => {
-        if (!stop) setData((old) => ({ ...old, ...Object.fromEntries(entries) }))
-      })
-      .catch(() => {
-        if (!stop) fail('历史文件缺失，请运行 make options-history')
-      })
-    load('history-IWM', 'replay-iwm')
-      .then((iwm) => {
-        if (!stop) setData((old) => ({ ...old, IWM: iwm }))
-      })
-      .catch(() => {
-        if (!stop) fail('缺少 IWM 历史链，可使用原 270 组。')
-      })
-    load('benchmarks', 'benchmarks')
-      .then((p) => {
-        if (!stop) save(p)
-      })
-      .catch(() => {
-        if (!stop) fail('基准文件缺失，请运行 make options-history')
-      })
+    if (!data.SPY || !data.QQQ) {
+      Promise.all(['SPY', 'QQQ'].map(async (t) => [t, await load('history-' + t, 'replay-' + t.toLowerCase())]))
+        .then((entries) => {
+          if (!stop) setData((old) => ({ ...old, ...Object.fromEntries(entries) }))
+        })
+        .catch(() => {
+          if (!stop) fail('历史文件缺失，请运行 make options-history')
+        })
+    }
+    if (!data.IWM) {
+      load('history-IWM', 'replay-iwm')
+        .then((iwm) => {
+          if (!stop) setData((old) => ({ ...old, IWM: iwm }))
+        })
+        .catch(() => {
+          if (!stop) fail('缺少 IWM 历史链，可使用原 270 组。')
+        })
+    }
+    if (!Object.keys(prices).length) {
+      load('benchmarks', 'benchmarks')
+        .then((p) => {
+          if (!stop) save(p)
+        })
+        .catch(() => {
+          if (!stop) fail('基准文件缺失，请运行 make options-history')
+        })
+    }
     return () => {
       stop = true
     }
-  }, [])
+  }, [modeTab, data.SPY, data.QQQ, data.IWM, prices])
   const choose = (t: string, c: Settings) => {
     setSymbol(t)
     set(c)

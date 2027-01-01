@@ -16,8 +16,9 @@ from storage import (
     open_store,
 )
 
+BROAD = ("SPY", "QQQ", "QQQM", "IWM")
 SECTORS = "XLF XLE XLP XLC XLY XLB XLI XLK XLRE XLU XLV".split()
-SYMS = SECTORS + "TLT EEM HYG KRE EFA GDX".split()
+SYMS = list(BROAD) + SECTORS + "TLT EEM HYG KRE EFA GDX".split()
 WHEEL = ("TLT", "GDX", *SECTORS)
 CACHE = ROOT / "sector-bars"
 START = "2024-02-01"
@@ -292,6 +293,7 @@ def fetch(
 
     relevant_bars = {d: v for d, v in bars.items() if fetch_start <= d <= end}
     keep = []
+    lower_mult = 0.75 if (not call and symbol in BROAD) else 0.80
     for name in sorted(names):
         exp_str, strike = _parse_contract_meta(name)
         exp = date.fromisoformat(exp_str)
@@ -299,7 +301,7 @@ def fetch(
             (
                 v["raw"] < strike <= 1.25 * v["raw"]
                 if call
-                else 0.80 * v["raw"] <= strike < v["raw"]
+                else lower_mult * v["raw"] <= strike < v["raw"]
             )
             and 4 <= (exp - date.fromisoformat(d)).days <= 63
             for d, v in relevant_bars.items()

@@ -67,6 +67,101 @@ def _validate_and_build_snapshot(
         return data, encode(data), csv_path.read_bytes()
 
 
+def _snapshot_rep_iv(snapshot: dict[str, Any] | None, symbol: str) -> float | None:
+    if not snapshot:
+        return None
+    puts = [
+        q for q in (snapshot.get("puts") or [])
+        if q.get("symbol") == symbol
+        and q.get("iv") is not None and q["iv"] > 0
+        and q.get("delta") is not None and q["delta"] < 0
+        and 20 <= (q.get("dte") or 0) <= 50
+        and 0.12 <= abs(q["delta"]) <= 0.28
+        and (q.get("bid") or 0) > 0 and (q.get("ask") or 0) >= q["bid"]
+    ]
+    if not puts:
+        return None
+    puts.sort(key=lambda q: abs(q["dte"] - 30) + 100 * abs(abs(q["delta"]) - 0.20))
+    return round(float(puts[0]["iv"]) * 100.0, 2)
+
+
+def compute_market_regime(store: Any, snapshot: dict[str, Any] | None) -> dict[str, Any]:
+    """Compute BOXX trailing yield and broad-index drawdown / IV context for status.json."""
+    boxx_price = None
+    boxx_yield = 4.4
+    try:
+        boxx_rows = store.read_parquet(sector_data.stock_parquet_key("BOXX"))
+        if boxx_rows:
+            boxx_rows = sorted(boxx_rows, key=lambda r: r["date"])
+            boxx_price = round(float(boxx_rows[-1]["raw_close"]), 4)
+            if len(boxx_rows) >= 6:
+                lookback = min(21, len(boxx_rows) - 1)
+                p_prev = float(boxx_rows[-1 - lookback]["adj_close"])
+                p_now = float(boxx_rows[-1]["adj_close"])
+                if p_prev > 0 and p_now > 0:
+                    boxx_yield = round(max(0.0, min(12.0, ((p_now / p_prev) ** (252.0 / lookback) - 1.0) * 100.0)), 2)
+    except Exception:
+        pass
+
+    symbols_meta: dict[str, dict[str, Any]] = {}
+    broad_cache = None
+    for sym in sector_data.BROAD:
+        info: dict[str, Any] = {
+            "iv": _snapshot_rep_iv(snapshot, sym),
+            "ivRank": None,
+            "drawdown20dPct": None,
+            "drawdown60dPct": None,
+        }
+        try:
+            s_rows = store.read_parquet(sector_data.stock_parquet_key(sym))
+            if s_rows:
+                s_rows = sorted(s_rows, key=lambda r: r["date"])
+                adjs = [float(r["adj_close"]) for r in s_rows if r.get("adj_close")]
+                if adjs:
+                    curr = adjs[-1]
+                    hi20 = max(adjs[-20:])
+                    hi60 = max(adjs[-60:])
+                    info["drawdown20dPct"] = round(100.0 * (curr / hi20 - 1.0), 2) if hi20 > 0 else 0.0
+                    info["drawdown60dPct"] = round(100.0 * (curr / hi60 - 1.0), 2) if hi60 > 0 else 0.0
+        except Exception:
+            pass
+        if info["iv"] is not None:
+            try:
+                if broad_cache is None:
+                    broad_cache = store.read_json("artifacts/broad.json", default={}) or {}
+                hist_days = (broad_cache.get("books") or {}).get(sym) or []
+                hist_ivs = [float(d["iv"]) for d in hist_days[-252:] if d.get("iv") is not None]
+                if len(hist_ivs) >= 20:
+                    lo, hi = min(hist_ivs), max(hist_ivs)
+                    if hi > lo:
+                        info["ivRank"] = round(max(0.0, min(100.0, 100.0 * (info["iv"] - lo) / (hi - lo))), 1)
+            except Exception:
+                pass
+        symbols_meta[sym] = info
+
+    return {
+        "boxxPrice": boxx_price,
+        "boxxAnnualYieldPct": boxx_yield,
+        "symbols": symbols_meta,
+    }
+
+
+def _clear_alert_if_active(store: Any, dedupe_key: str, now_et: datetime, summary: str) -> None:
+    try:
+        state = store.read_json("state/alerts.json", default={}) or {}
+        if state.get(dedupe_key, {}).get("active"):
+            send_alert(
+                "已恢复正常",
+                summary,
+                level="recovery",
+                dedupe_key=dedupe_key,
+                store=store,
+                now=now_et,
+            )
+    except Exception:
+        pass
+
+
 def run_intraday(
     store: Any,
     *,
@@ -75,7 +170,7 @@ def run_intraday(
     archive_interval_minutes: int = 30,
     headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Run one intraday collection cycle; archive to ZSTD Parquet every 30 minutes."""
+    """Run one intraday collection cycle; archive to ZSTD Parquet every 30 minutes during regular hours."""
     now_et = (now or datetime.now(NY)).astimezone(NY)
     prev_status = store.read_json(LIVE_STATUS_KEY, default={}) or {}
     prev_snapshot = store.read_json(LIVE_SNAPSHOT_KEY, default=None)
@@ -140,6 +235,8 @@ def run_intraday(
                 **progress,
                 "mode": "cloud",
             }
+            if prev_status.get("regime"):
+                status["regime"] = prev_status["regime"]
             store.write_json(LIVE_STATUS_KEY, status)
         print(f"[collector:intraday] market closed (next={next_iso}), skipped.", flush=True)
         return {"skipped": True, "active": False, "next": next_iso}
@@ -171,7 +268,9 @@ def run_intraday(
             store.write_bytes("desk/contracts.csv", csv_bytes, content_type="text/csv")
 
         archived_key = None
-        if archive_interval_minutes > 0:
+        # Only write immutable intraday archive files during regular market hours so
+        # post-close / off-hours forced runs never pollute intraday Parquet queries.
+        if active and archive_interval_minutes > 0:
             slot_key = archive_slot_key(now_et, archive_interval_minutes)
             if not store.exists(slot_key):
                 store.write_parquet(slot_key, parquet_rows, INTRADAY_COLUMNS)
@@ -195,11 +294,18 @@ def run_intraday(
             "symbols": len(data["prices"]),
             "puts": len(data["puts"]),
             "calls": len(data["calls"]),
+            "regime": compute_market_regime(store, data),
             **progress,
             "mode": "cloud",
         }
         store.write_json(LIVE_STATUS_KEY, status)
 
+        _clear_alert_if_active(
+            store,
+            "intraday-calendar",
+            now_et,
+            f"交易日历与盘中采集均已恢复（{data['day']}）",
+        )
         if int(prev_status.get("consecutiveFailures", 0)) > 0:
             send_alert(
                 "盘中采集已恢复",
@@ -296,14 +402,14 @@ def run_post_close(
             print(f"[collector:post-close] already completed for {target_end}, skipped.", flush=True)
             return {"skipped": True, "reason": "already-completed", "end": target_end}
 
-        # Step 1: Ensure we capture a closing chain snapshot if not already archived today.
+        # Step 1: Refresh live snapshot after close without writing into intraday archive bucket.
         closing_result = None
         try:
             closing_result = run_intraday(
                 store,
                 now=now_et,
                 force=True,
-                archive_interval_minutes=30,
+                archive_interval_minutes=0,
                 headers=hdrs,
             )
         except Exception as exc:
@@ -324,14 +430,29 @@ def run_post_close(
             is_fatal=_is_fatal_feed_error,
         )
 
-        # Step 4: Rebuild daily backtest outputs (sector.json & wheel.json).
+        # Step 4: Rebuild daily backtest outputs (broad.json, sector.json & wheel.json).
+        broad_days = 0
         sector_days = 0
         wheel_syms = 0
         if not skip_backtest:
+            try:
+                broad_obj = sector_history.build_broad(store=store, end=target_end)
+                broad_days = len(broad_obj["prices"])
+            except Exception as exc:
+                print(f"[collector:post-close] broad.json warning: {type(exc).__name__} {exc}", file=sys.stderr, flush=True)
             sector_obj = sector_history.build(store=store, end=target_end)
             sector_days = len(sector_obj["prices"])
             wheel_obj = wheel_history.build(store=store)
             wheel_syms = len(wheel_obj)
+
+        # Refresh market regime in status.json after new history bars land.
+        try:
+            cur_status = store.read_json(LIVE_STATUS_KEY, default={}) or {}
+            cur_snap = store.read_json(LIVE_SNAPSHOT_KEY, default=None)
+            cur_status["regime"] = compute_market_regime(store, cur_snap)
+            store.write_json(LIVE_STATUS_KEY, cur_status)
+        except Exception:
+            pass
 
         summary = {
             "skipped": False,
@@ -339,6 +460,7 @@ def run_post_close(
             "closingSnapshot": closing_result,
             "putsUpdated": len(puts_res["results"]),
             "callsUpdated": len(calls_res["results"]),
+            "broadDays": broad_days,
             "sectorDays": sector_days,
             "wheelSymbols": wheel_syms,
             "completedAt": datetime.now(NY).isoformat(timespec="seconds"),
@@ -354,6 +476,7 @@ def run_post_close(
                     "目标交易日": target_end,
                     "Put标的数": summary["putsUpdated"],
                     "Call标的数": summary["callsUpdated"],
+                    "宽基回测天数": broad_days,
                     "回测交易日数": sector_days,
                     "Wheel标的数": wheel_syms,
                 },
@@ -361,7 +484,7 @@ def run_post_close(
                 store=store,
                 now=now_et,
             )
-        print(f"[collector:post-close] done end={target_end} sector_days={sector_days} wheel_syms={wheel_syms}", flush=True)
+        print(f"[collector:post-close] done end={target_end} broad_days={broad_days} sector_days={sector_days} wheel_syms={wheel_syms}", flush=True)
         return summary
     except Exception as exc:
         send_alert(
@@ -413,10 +536,16 @@ def export_static_site(store: Any, ui_dir: Path, out_dir: Path) -> dict[str, Any
         status["sessions"] = [[a.isoformat(), b.isoformat()] for a, b in hours]
     if snap_bytes is not None:
         (out_dir / "snapshot.json").write_bytes(snap_bytes)
+        if not status.get("regime"):
+            try:
+                status["regime"] = compute_market_regime(store, json.loads(snap_bytes.decode("utf-8")))
+            except Exception:
+                pass
 
     # Export historical/backtest JSON artifacts.
     exported_artifacts = []
     for name in (
+        "broad.json",
         "wheel.json",
         "sector.json",
         "replay-spy.json",

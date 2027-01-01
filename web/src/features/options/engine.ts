@@ -61,24 +61,41 @@ export const defaults: Filters = {
 }
 export const cents = (v: number) => (Math.round(v * 100) + 0) / 100
 export const spread = (q: Put) => (200 * (q.ask - q.bid)) / (q.ask + q.bid)
-export function position(short: Put, long?: Put) {
+export function position(short: Put, long?: Put, feePerLeg = 0.65) {
   if (long && (short.symbol !== long.symbol || short.expiry !== long.expiry || long.strike >= short.strike)) {
     throw new Error('两腿必须同标的、同期限，保护腿行权价须更低')
   }
+  const legs = long ? 2 : 1
   const credit = cents((short.bid - (long?.ask ?? 0)) * 100)
+  const openFee = cents(feePerLeg * legs)
+  const netCredit = cents(credit - openFee)
+  // Estimated net profit when closing at 50% of gross credit (subtracting round-trip fees).
+  const tp50NetCredit = cents(credit * 0.5 - openFee * 2)
   const cash = cents(short.strike * 100)
   const loss = cents(cash - (long?.strike ?? 0) * 100 - credit)
   const capital = long ? loss : cash
+  const dte = Math.max(1, short.dte)
+  const yieldPct = (100 * credit) / capital
+  const annualYieldPct = (100 * netCredit * 365) / (capital * dte)
+  const notionalAnnualPct = (100 * netCredit * 365) / (cash * dte)
+  const paybackCycles = netCredit > 0 ? loss / netCredit : Infinity
   const friction = cents(100 * (short.ask - short.bid + (long ? long.ask - long.bid : 0)))
   return {
     short,
     long,
     id: short.code + (long ? '/' + long.code : ''),
     credit,
+    grossCredit: credit,
+    openFee,
+    netCredit,
+    tp50NetCredit,
     cash,
     loss,
     capital,
-    yieldPct: (100 * credit) / capital,
+    yieldPct,
+    annualYieldPct,
+    notionalAnnualPct,
+    paybackCycles,
     breakEven: cents(short.strike - credit / 100),
     width: long ? cents(short.strike - long.strike) : 0,
     spread: Math.max(spread(short), long ? spread(long) : 0),

@@ -100,10 +100,11 @@ def send_alert(
         if level == "recovery" and not (prev and prev.get("active")):
             return False
 
+    tz_label = now.tzname() or "UTC"
     prefix = {"error": "告警", "warn": "预警", "recovery": "恢复", "info": "日报"}.get(level, level)
     lines = [
         f"级别: {prefix}",
-        f"时间(UTC): {now.isoformat(timespec='seconds')}",
+        f"时间({tz_label}): {now.isoformat(timespec='seconds')}",
         f"摘要: {message}",
     ]
     if details:
@@ -130,7 +131,7 @@ def send_alert(
     if store is not None and dedupe_key:
         if level == "error":
             state[dedupe_key] = {"active": True, "lastSent": now.isoformat(timespec="seconds"), "message": message}
-        elif level == "recovery":
+        elif level in ("recovery", "info") and state.get(dedupe_key, {}).get("active"):
             state[dedupe_key] = {"active": False, "lastRecovered": now.isoformat(timespec="seconds")}
         try:
             store.write_json(ALERT_STATE_KEY, state)

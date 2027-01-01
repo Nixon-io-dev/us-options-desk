@@ -14,11 +14,28 @@ function normal(z: number) {
   return z < 0 ? tail : 1 - tail
 }
 
-export function odds(p: Position, spot: number, scale = 1) {
+const DEFAULT_DIV_YIELDS: Record<string, number> = {
+  SPY: 0.012,
+  VOO: 0.012,
+  QQQ: 0.006,
+  QQQM: 0.006,
+  IWM: 0.013,
+  DIA: 0.017,
+}
+
+export function symbolCarryRate(symbol: string, riskFreePct = 4.4) {
+  const r = riskFreePct / 100
+  const q = DEFAULT_DIV_YIELDS[symbol] ?? 0.015
+  return r - q
+}
+
+export function odds(p: Position, spot: number, scale = 1, carryRate = 0.032) {
   const { iv, dte, strike } = p.short
   if (!iv || iv <= 0 || !Number.isFinite(iv) || dte <= 0 || spot <= 0) return null
-  const vol = iv * scale * Math.sqrt(dte / 365)
-  const above = (price: number) => 100 * normal(Math.log(spot / price) / vol - vol / 2)
+  const t = dte / 365
+  const vol = iv * scale * Math.sqrt(t)
+  const drift = carryRate * t
+  const above = (price: number) => 100 * normal((Math.log(spot / price) + drift) / vol - vol / 2)
   return { profit: above(p.breakEven), full: above(strike) }
 }
 

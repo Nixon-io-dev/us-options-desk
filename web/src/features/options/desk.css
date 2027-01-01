@@ -2064,3 +2064,222 @@ h1 {
 .execution details {
   margin: 12px 0;
 }
+
+/* ============================================================
+   BOXX + CSPX/QQQM Low-Risk Income Desk
+   ============================================================ */
+.boxx-desk {
+  display: grid;
+  gap: 1rem;
+}
+.boxx-desk .block {
+  display: block;
+}
+.boxx-desk .warn-text {
+  color: var(--warn-ink);
+  font-weight: 600;
+}
+.boxx-desk .compact {
+  padding: 0.35rem 0.7rem;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.boxx-account,
+.boxx-desk > .card {
+  padding: 1.1rem 1.25rem;
+}
+.boxx-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  align-items: end;
+}
+.boxx-inputs label {
+  display: grid;
+  gap: 0.35rem;
+  font-size: 12px;
+  color: var(--muted);
+}
+.boxx-inputs input,
+.boxx-inputs select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--input-radius);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.boxx-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border);
+}
+.boxx-kpis > div {
+  display: grid;
+  gap: 0.25rem;
+}
+.boxx-kpis span {
+  font-size: 12px;
+  color: var(--muted);
+}
+.boxx-kpis strong {
+  font-size: 1.25rem;
+}
+.boxx-regime-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 1rem;
+}
+.boxx-regime-card {
+  padding: 1rem 1.2rem;
+  display: grid;
+  gap: 0.65rem;
+}
+.boxx-regime-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+.boxx-regime-metrics > div {
+  display: grid;
+  gap: 0.2rem;
+  background: var(--surface-2);
+  padding: 0.5rem 0.6rem;
+  border-radius: 8px;
+}
+.boxx-regime-metrics span {
+  font-size: 11px;
+  color: var(--muted);
+}
+.boxx-regime-metrics b {
+  font-size: 13px;
+}
+.regime-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.28rem 0.7rem;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.tone-favorable {
+  background: var(--down-soft);
+  color: var(--down);
+}
+.tone-neutral {
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+.tone-hibernation {
+  background: var(--surface-3);
+  color: var(--muted);
+}
+.tone-border-favorable {
+  border-color: var(--down);
+}
+.tone-border-neutral {
+  border-color: var(--warn);
+}
+.boxx-dca-banner {
+  margin: 0;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  background: var(--down-soft);
+  color: var(--down);
+  font-size: 12.5px;
+  font-weight: 550;
+}
+.boxx-blocked-list {
+  margin-top: 0.85rem;
+  padding-top: 0.75rem;
+  border-top: 1px dashed var(--border);
+  display: grid;
+  gap: 0.35rem;
+}
+.boxx-blocked-list p {
+  margin: 0;
+}
+.boxx-tracked-list {
+  display: grid;
+  gap: 0.65rem;
+  margin-top: 0.75rem;
+}
+.boxx-tracked-row {
+  padding: 0.8rem 0.95rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  display: grid;
+  gap: 0.45rem;
+}
+.boxx-tracked-row.level-danger {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+.boxx-tracked-row.level-take_profit {
+  border-color: var(--down);
+  background: var(--down-soft);
+}
+.alert-badge {
+  font-size: 11.5px;
+  font-weight: 650;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+}
+.badge-danger {
+  background: var(--danger);
+  color: #fff;
+}
+.badge-take_profit {
+  background: var(--down);
+  color: #fff;
+}
+.badge-ok,
+.badge-missing {
+  background: var(--surface-3);
+  color: var(--muted);
+}
+.boxx-toast {
+  padding: 0.65rem 1rem;
+  border-color: var(--down);
+  background: var(--down-soft);
+  color: var(--down);
+  font-weight: 600;
+}
+.boxx-legend {
+  display: flex;
+  gap: 1rem;
+  font-size: 12px;
+  margin: 0.4rem 0 0.6rem;
+}
+.boxx-legend span::before {
+  content: '';
+  display: inline-block;
+  width: 14px;
+  height: 3px;
+  margin-right: 0.35rem;
+  vertical-align: middle;
+}
+.leg-boxx::before {
+  background: var(--faint);
+}
+.leg-cont::before {
+  background: var(--warn);
+}
+.leg-gate::before {
+  background: var(--down);
+}
+.more-subnav {
+  margin-bottom: 1rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+

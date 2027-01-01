@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Desk } from './Desk'
+import type { MarketRegimeMeta } from './boxxDesk'
 import type { Snapshot } from './engine'
 import { age, et } from './format'
 import { marketState, staleQuote, type CalendarStatus } from './market'
@@ -9,6 +10,7 @@ interface Status extends CalendarStatus {
   running: boolean
   retryAfter: number
   error: string
+  regime?: MarketRegimeMeta
 }
 
 async function read<T>(url: string, manual = false): Promise<T> {
@@ -159,5 +161,5 @@ export function App() {
       </>
     )
   }
-  return <Desk key={data.day} data={data} monitor={monitor} />
+  return <Desk key={data.day} data={data} regime={status.regime} monitor={monitor} />
 }

@@ -102,6 +102,34 @@ class TestRefresh(unittest.TestCase):
             snap["latestQuote"]["t"] = "2026-12-23T15:00:00Z"
             self.assertFalse(refresh.collect({}, HOURS, et(27, 10)))
 
+    def test_opening_bell_quote_fallback_and_non_anchor_tolerance(self):
+        spy_stock = dict(
+            latestTrade=dict(t="2026-12-24T14:30:10Z", p=600.0),
+            dailyBar=dict(t="2026-12-24T05:00:00Z", c=600.0),
+        )
+        qqq_stock = dict(
+            latestTrade=dict(t="2026-12-24T14:29:50Z", p=520.0),  # pre-market trade
+            latestQuote=dict(t="2026-12-24T14:30:15Z", bp=519.9, ap=520.1),  # tight in-session quote
+        )
+        qqqm_stock = dict(
+            latestTrade=dict(t="2026-12-24T14:25:00Z", p=280.0),  # no in-session trade or quote yet
+        )
+        spy_opt = {"SPY270115P00580000": dict(latestQuote=dict(t="2026-12-24T14:30:12Z", bp=2.0, ap=2.1), greeks=dict(delta=-0.18))}
+        qqq_opt = {"QQQ270115P00500000": dict(latestQuote=dict(t="2026-12-24T14:30:12Z", bp=2.2, ap=2.3), greeks=dict(delta=-0.18))}
+
+        def fake_chain(sym, _hdrs):
+            return {"SPY": spy_opt, "QQQ": qqq_opt}.get(sym, {})
+
+        with patch.object(refresh, "SYMBOLS", ("SPY", "QQQ", "QQQM")), patch.object(
+            refresh, "EXTRA", ()
+        ), patch.object(
+            refresh, "get_json", return_value={"SPY": spy_stock, "QQQ": qqq_stock, "QQQM": qqqm_stock}
+        ), patch.object(
+            refresh, "chain", side_effect=fake_chain
+        ):
+            rows = refresh.collect({}, HOURS, et(24, 9, 30))
+        self.assertEqual({r["symbol"] for r in rows}, {"SPY", "QQQ"})
+
     def test_atomic_cache_rejects_incomplete_and_older_data(self):
         rows = [
             ROW
@@ -120,7 +148,8 @@ class TestRefresh(unittest.TestCase):
                 rows, dict(day="2024-12-23", latest={}), desk.load_snapshot, folder
             )
             self.assertEqual(data, desk.load_snapshot(folder))
-            for invalid in (rows[:-1], [r | dict(quote_time="2024-12-24T17:00:00Z") for r in rows]):
+            missing_spy = [r for r in rows if r["symbol"] != "SPY"]
+            for invalid in (missing_spy, [r | dict(quote_time="2024-12-24T17:00:00Z") for r in rows]):
                 with self.assertRaises(ValueError):
                     refresh.publish(invalid, data, desk.load_snapshot, folder)
                 self.assertEqual(data, desk.load_snapshot(folder))

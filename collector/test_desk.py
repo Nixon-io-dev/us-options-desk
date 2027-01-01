@@ -41,10 +41,15 @@ class TestDesk(unittest.TestCase):
             ROW | dict(side="Call", code="QQQM270115C00270000"),
             ROW | dict(side="Call", strike="300", code="QQQM270115C00300000"),
             ROW | dict(status="crossed"),
+            # Shallow ITM put (<= 1.08 * 280.38 = 302.81) should be kept for live position tracking.
             ROW | dict(strike="300", code="QQQM270115P00300000"),
+            # Deep ITM put (> 1.08 * spot) should still be excluded.
+            ROW | dict(strike="320", code="QQQM270115P00320000"),
+            # 0DTE put should be kept for expiry-day monitoring.
+            ROW | dict(expiry="2026-12-24", dte="0", strike="275", code="QQQM261224P00275000"),
         )
         self.assertEqual([r["strike"] for r in data["calls"]], [300])
-        self.assertEqual(len(data["puts"]), 1)
+        self.assertEqual(sorted(r["strike"] for r in data["puts"]), [270, 275, 300])
         self.assertEqual(data["puts"][0]["time"], "13:00:00")
 
     def test_far_calls_are_separate_from_covered_calls(self):
