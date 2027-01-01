@@ -47,38 +47,80 @@ def schedule(hours, now, last):
     return True, due if due < end else upcoming
 
 
+CORE_ANCHORS = ("SPY", "QQQ")
+
+
+def _reference_price(stock, start, end, now, day, live):
+    if not live:
+        bar = stock.get("dailyBar") or {}
+        price = number(bar.get("c"))
+        stamp = eastern_time(bar["t"]) if bar.get("t") else None
+        if not price or price <= 0 or not stamp or stamp.date() != day:
+            raise ValueError("invalid reference price")
+        return price, "iexDaily", bar["t"]
+
+    upper = min(end, now + timedelta(minutes=1))
+    trade = stock.get("latestTrade") or {}
+    if trade.get("t"):
+        price = number(trade.get("p"))
+        stamp = eastern_time(trade["t"])
+        if price and price > 0 and stamp.date() == day and start <= stamp <= upper:
+            return price, "iexTrade", trade["t"]
+
+    # Low-volume ETFs on IEX may lack an opening trade in the first minute; fall back
+    # to a tight same-session quote midpoint before giving up on the symbol.
+    quote = stock.get("latestQuote") or {}
+    if quote.get("t"):
+        bp, ap = number(quote.get("bp")), number(quote.get("ap"))
+        q_stamp = eastern_time(quote["t"])
+        if (
+            bp and ap and bp > 0 and ap >= bp
+            and q_stamp.date() == day and start <= q_stamp <= upper
+            and (200 * (ap - bp) / (ap + bp)) <= Decimal("2")
+        ):
+            return (bp + ap) / 2, "iexTrade", quote["t"]
+
+    minute = stock.get("minuteBar") or {}
+    if minute.get("t"):
+        m_price = number(minute.get("c"))
+        m_stamp = eastern_time(minute["t"])
+        if m_price and m_price > 0 and m_stamp.date() == day and start <= m_stamp <= upper:
+            return m_price, "iexTrade", minute["t"]
+
+    raise ValueError("outside regular trading hours")
+
+
 def collect(headers, hours, now):
     start, end, _ = session(hours, now)
     day = start.date()
     live = now < end
-    stocks = get_json("/v2/stocks/snapshots", {"feed": "iex", "symbols": ",".join(SYMBOLS + EXTRA)}, headers)
+    all_symbols = tuple(dict.fromkeys(SYMBOLS + EXTRA + ("BOXX",)))
+    stocks = get_json("/v2/stocks/snapshots", {"feed": "iex", "symbols": ",".join(all_symbols)}, headers)
+    required = [s for s in SYMBOLS if s in CORE_ANCHORS] or list(SYMBOLS)
+    required_set = set(required)
+    optional_syms = [s for s in SYMBOLS + EXTRA if s not in required_set and s in stocks]
 
     def options(symbol):
-        stock = stocks[symbol]["latestTrade" if live else "dailyBar"]
-        price = number(stock["p" if live else "c"])
-        stamp = eastern_time(stock["t"])
-        if not price or price <= 0 or stamp.date() != day:
-            raise ValueError("invalid reference price")
-        if live and not start <= stamp <= min(end, now + timedelta(minutes=1)):
-            raise ValueError("outside regular trading hours")
+        price, src, price_time = _reference_price(stocks[symbol], start, end, now, day, live)
         snapshots = chain(symbol, headers)
         contracts = set()
+        put_cap = price * Decimal("1.08")
         for code in snapshots:
             match = re.fullmatch(symbol + r"(\d{6})([CP])(\d{8})", code)
             if match:
                 expiry = datetime.strptime(match[1], "%y%m%d").date()
                 strike = Decimal(match[3]) / 1000
-                if expiry > day and strike > 0:
-                    if match[2] == "P" and strike < price:
+                if expiry >= day and strike > 0:
+                    if match[2] == "P" and strike <= put_cap:
                         contracts.add((expiry, "Put", strike))
                     elif match[2] == "C" and (
-                        strike > price or (symbol in ("SPY","QQQ") and strike < price
-                                           and 135 <= (expiry-day).days <= 630)
+                        strike > price or (symbol in ("SPY", "QQQ") and strike < price
+                                           and 135 <= (expiry - day).days <= 630)
                     ):
                         contracts.add((expiry, "Call", strike))
         _, rows = coverage(symbol, day, contracts, price, snapshots)
         return [
-            r | dict(source="iexTrade" if live else "iexDaily", price_time=stock["t"])
+            r | dict(source=src, price_time=price_time)
             for r in rows
             if r["status"] == "two_sided"
         ]
@@ -90,8 +132,8 @@ def collect(headers, hours, now):
             return []
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        rows = [row for group in pool.map(options, SYMBOLS) for row in group]
-        rows.extend(row for group in pool.map(optional, (s for s in EXTRA if s in stocks)) for row in group)
+        rows = [row for group in pool.map(options, required) for row in group]
+        rows.extend(row for group in pool.map(optional, optional_syms) for row in group)
         return rows
 
 

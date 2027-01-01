@@ -74,7 +74,9 @@ def load_snapshot(folder):
                 raise ValueError(f"Invalid or duplicate quote: {code}")
             codes.add(code)
             long_call = call and strike < close and symbol in ("SPY", "QQQ") and 135 <= dte <= 630
-            if not long_call and ((strike <= close if call else strike >= close) or dte <= 0):
+            put_ok = (not call) and dte >= 0 and strike <= close * 1.08
+            call_ok = call and dte > 0 and strike > close
+            if not (long_call or put_ok or call_ok):
                 continue
             timestamp = quote.isoformat(timespec="seconds")
             if not call:
@@ -97,8 +99,9 @@ def load_snapshot(folder):
                     iv=float(r["iv"]) if r["iv"] else None,
                 )
             )
-    if not set(SYMBOLS).issubset(latest):
-        raise ValueError("Expected seven ETF samples")
+    required = (set(SYMBOLS) & {"SPY", "QQQ"}) or set(SYMBOLS)
+    if not required.issubset(latest):
+        raise ValueError("Expected core broad ETF samples")
     return dict(
         day=str(day),
         updated=updated.isoformat(),

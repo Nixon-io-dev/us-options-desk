@@ -1,4 +1,12 @@
-import { capital } from './pmcc'
+import { BoxxDesk } from './BoxxDesk'
+import { BoxxBacktest } from './BoxxBacktest'
+import {
+  ACCOUNT_STORAGE_KEY,
+  DEFAULT_ACCOUNT,
+  accountPool,
+  type BoxxAccount,
+  type MarketRegimeMeta,
+} from './boxxDesk'
 import { Column, Help } from './Explain'
 import { Universe } from './Universe'
 import { History } from './History'
@@ -152,7 +160,15 @@ function Liquidity({ p }: { p: Position }) {
     </>
   )
 }
-export function Desk({ data, monitor }: { data: Snapshot; monitor: (symbol: string) => ReactNode }) {
+export function Desk({
+  data,
+  regime,
+  monitor,
+}: {
+  data: Snapshot
+  regime?: MarketRegimeMeta
+  monitor: (symbol: string) => ReactNode
+}) {
   const book = useMemo(() => inventory(data.puts), [data])
   const [strategy, setStrategy] = useState<Strategy>('sell')
   const [filter, setFilter] = useState(defaults)
@@ -164,25 +180,41 @@ export function Desk({ data, monitor }: { data: Snapshot; monitor: (symbol: stri
   const [qty, quantity] = useState(1)
   const [modal, open] = useState('')
   const [persistError, warn] = useState(false)
-  const [tab, navigate] = useState(
-    location.hash === '#history' || document.getElementById('offline') ? 'history' : 'chain',
-  )
+  const [tab, navigate] = useState(() => {
+    if (location.hash === '#history' || document.getElementById('offline')) return 'history'
+    if (location.hash === '#backtest') return 'backtest'
+    if (location.hash === '#chain') return 'chain'
+    return 'boxx'
+  })
   const [theme, setTheme] = useState(savedTheme)
   useInsertionEffect(() => applyTheme(theme), [theme])
   const chainMode = tab === 'chain'
-  const [ticker, setTicker] = useState(() => read<string>('desk:ticker', 'TLT'))
+  const isMore = ['history', 'chain', 'scan', 'plan'].includes(tab)
+  const [ticker, setTicker] = useState(() => read<string>('desk:ticker', 'SPY'))
   const symbol = Object.hasOwn(data.prices, ticker) ? ticker : Object.keys(data.prices)[0]
   const [date, setDate] = useState('')
   const [profiles, setProfiles] = useState(() => read<Record<string, Rules>>('desk:rules', {}))
   const rules = profiles[symbol] ?? initialRules
   const [contract, setContract] = useState('')
-  const [budget, setBudget] = useState<number>(capital)
+  const [account, setAccountState] = useState<BoxxAccount>(() => {
+    const saved = read<Partial<BoxxAccount>>(ACCOUNT_STORAGE_KEY, {})
+    return { ...DEFAULT_ACCOUNT, ...saved }
+  })
+  const setAccount = (next: BoxxAccount) => {
+    setAccountState(next)
+    setBudget(accountPool(next))
+  }
+  const [budget, setBudget] = useState<number>(() => {
+    const saved = read<Partial<BoxxAccount>>(ACCOUNT_STORAGE_KEY, {})
+    return accountPool({ ...DEFAULT_ACCOUNT, ...saved })
+  })
   const [amount, setAmount] = useState('')
   const planKey = 'desk:plan:' + data.day
   const [plan, setPlan] = useState<Plan>(() => restorePlan(book, read(planKey, {})))
   const [message, setMessage] = useState('')
   useEffect(() => {
     try {
+      localStorage.setItem(ACCOUNT_STORAGE_KEY, JSON.stringify(account))
       localStorage.setItem('desk:rules', JSON.stringify(profiles))
       localStorage.setItem('desk:ticker', JSON.stringify(symbol))
       localStorage.setItem(planKey, JSON.stringify(plan))
@@ -190,7 +222,7 @@ export function Desk({ data, monitor }: { data: Snapshot; monitor: (symbol: stri
       const t = setTimeout(() => warn(true), 0)
       return () => clearTimeout(t)
     }
-  }, [planKey, plan, profiles, symbol])
+  }, [account, planKey, plan, profiles, symbol])
   useEffect(() => {
     if (message) {
       const t = setTimeout(() => setMessage(''), 2400)
@@ -324,23 +356,19 @@ export function Desk({ data, monitor }: { data: Snapshot; monitor: (symbol: stri
     <>
       <header>
         <div className="wrap head">
-          <div className="brand">yypz</div>
+          <div className="brand">BOXX · 宽基收租</div>
           <nav>
-            <button className={tab === 'history' ? 'active' : ''} onClick={() => planTab('history')}>
-              策略研究
+            <button className={tab === 'boxx' ? 'active' : ''} onClick={() => planTab('boxx')}>
+              <I name="shield" />
+              BOXX 收租台
             </button>
-
-            <button className={chainMode ? 'active' : ''} onClick={() => planTab('chain')}>
+            <button className={tab === 'backtest' ? 'active' : ''} onClick={() => planTab('backtest')}>
+              <I name="chart" />
+              宽基回测
+            </button>
+            <button className={isMore ? 'active' : ''} onClick={() => planTab('chain')}>
               <I name="layers" />
-              期权链
-            </button>
-            <button className={tab === 'scan' ? 'active' : ''} onClick={() => planTab('scan')}>
-              <I name="scan" />
-              行情筛选
-            </button>
-            <button className={tab === 'plan' ? 'active' : ''} onClick={() => planTab('plan')}>
-              <I name="bag" />
-              资金计划 <em>{count}</em>
+              更多工具 {count > 0 && <em>{count}</em>}
             </button>
           </nav>
           <div className="inline tools">
@@ -361,7 +389,7 @@ export function Desk({ data, monitor }: { data: Snapshot; monitor: (symbol: stri
                 </option>
               ))}
             </select>
-            {tab !== 'history' && (
+            {isMore && tab !== 'history' && (
               <button className="help" aria-label="数据与计算说明" onClick={() => open('help')}>
                 <I name="help" size={20} />
               </button>
@@ -370,25 +398,51 @@ export function Desk({ data, monitor }: { data: Snapshot; monitor: (symbol: stri
         </div>
       </header>
       <main className="wrap">
-        {tab === 'history' ? (
-          <History ticker={symbol} cash={budget} snapshot={data} monitor={monitor('全部')} />
+        {tab === 'boxx' ? (
+          <BoxxDesk
+            snapshot={data}
+            regime={regime}
+            account={account}
+            setAccount={setAccount}
+            monitor={monitor('全部')}
+          />
+        ) : tab === 'backtest' ? (
+          <BoxxBacktest account={account} />
         ) : (
           <>
-            <div className="title between">
-              <div className="inline">
-                <h1>{chainMode ? 'Put 收租工作台' : tab === 'scan' ? '行情筛选' : '资金计划'}</h1>
-                <span className="stamp">
-                  <I name="clock" size={14} />
-                  美东交易日 · {data.day}
-                </span>
-              </div>
-              <button className="outline" onClick={edit}>
-                <I name="edit" size={15} />
-                {chainMode ? '可用 ' + profit(available) : '设置资金'}
+            <div className="switch more-subnav" aria-label="更多工具">
+              <button className={chainMode ? 'chosen' : ''} onClick={() => planTab('chain')}>
+                期权链
+              </button>
+              <button className={tab === 'scan' ? 'chosen' : ''} onClick={() => planTab('scan')}>
+                行情筛选
+              </button>
+              <button className={tab === 'plan' ? 'chosen' : ''} onClick={() => planTab('plan')}>
+                资金计划 {count > 0 ? `(${count})` : ''}
+              </button>
+              <button className={tab === 'history' ? 'chosen' : ''} onClick={() => planTab('history')}>
+                策略实验室（行业 / Wheel / PMCC）
               </button>
             </div>
-            {monitor(chainMode ? symbol : tab === 'scan' ? filter.symbol : '全部')}
-            {persistError && <p>浏览器存储不可用，本次修改仅在当前页面有效。</p>}
+            {tab === 'history' ? (
+              <History ticker={symbol} cash={budget} snapshot={data} monitor={monitor('全部')} />
+            ) : (
+              <>
+                <div className="title between">
+                  <div className="inline">
+                    <h1>{chainMode ? 'Put 收租工作台' : tab === 'scan' ? '行情筛选' : '资金计划'}</h1>
+                    <span className="stamp">
+                      <I name="clock" size={14} />
+                      美东交易日 · {data.day}
+                    </span>
+                  </div>
+                  <button className="outline" onClick={edit}>
+                    <I name="edit" size={15} />
+                    {chainMode ? '可用 ' + profit(available) : '设置资金'}
+                  </button>
+                </div>
+                {monitor(chainMode ? symbol : tab === 'scan' ? filter.symbol : '全部')}
+                {persistError && <p>浏览器存储不可用，本次修改仅在当前页面有效。</p>}
             {chainMode ? (
               <Universe
                 book={book}
@@ -884,11 +938,13 @@ export function Desk({ data, monitor }: { data: Snapshot; monitor: (symbol: stri
               </section>
             )}
             <footer>
-              Alpaca Indicative · 美东交易日快照 · 未计手续费、税费与滑点 · 仅供研究，交易前请核实券商报价{' '}
+              Alpaca Indicative · 美东交易日快照 · 仅供研究，交易前请核实券商实时报价{' '}
               <button className="link" onClick={() => open('help')}>
                 查看口径
               </button>
             </footer>
+              </>
+            )}
           </>
         )}
       </main>
@@ -964,7 +1020,7 @@ export function Desk({ data, monitor }: { data: Snapshot; monitor: (symbol: stri
                 onChange={(e) => setAmount(e.target.value)}
               />
             </label>
-            <p>仅供本页模拟，刷新后重置。回测本金请在策略研究的「组合资金」中单独调整。</p>
+            <p>仅用于「更多工具」中的模拟测算；主力 BOXX 闲钱池与风控红线请在「BOXX 收租台」中统一设置并自动保存。</p>
             <button className="primary">应用模拟预算</button>
           </form>
         </Dialog>

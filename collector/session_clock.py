@@ -64,7 +64,9 @@ def run(phase, role):
     hours = with_retry(lambda: calendar(now.date(), headers), attempts=4)
     if not hours:
         raise RuntimeError("Empty trading calendar")
-    failed = False
+    started_at = now
+    last_dispatch = None
+    consecutive_failures = 0
     for start, end in hours:
         if start.date() != now.date() or now >= end:
             continue
@@ -82,19 +84,34 @@ def run(phase, role):
             if role == "watch":
                 try:
                     if with_retry(lambda: check_pages(start), attempts=2):
+                        consecutive_failures = 0
                         print(f"Pages OK {current}", flush=True)
                         continue
                 except Exception as exc:
                     print(f"Pages check failed: {type(exc).__name__}", flush=True)
-                failed = True
-                print(f"::error::Missing or stale publication at {current}, requesting recovery", flush=True)
+                # Give an already-running startup dispatch 120s before firing recovery.
+                if current - started_at < timedelta(seconds=120) and current + INTERVAL < end:
+                    print(f"Waiting for initial dispatch to publish ({current})", flush=True)
+                    continue
+                if last_dispatch is not None and (current - last_dispatch).total_seconds() < 240:
+                    print(f"Recovery dispatch on cooldown ({current})", flush=True)
+                    continue
+                consecutive_failures += 1
+                print(
+                    f"::warning::Missing or stale publication at {current} "
+                    f"(consecutive={consecutive_failures}), requesting recovery",
+                    flush=True,
+                )
             try:
                 print(f"Dispatch {current}", flush=True)
                 dispatch(recovery=role == "watch")
+                last_dispatch = current
+                if role != "watch":
+                    consecutive_failures = 0
             except (subprocess.SubprocessError, OSError) as exc:
-                failed = True
+                consecutive_failures += 1
                 print(f"::error::Dispatch unconfirmed: {type(exc).__name__}", flush=True)
-    if failed:
+    if consecutive_failures > 0:
         raise SystemExit(1)
 
 

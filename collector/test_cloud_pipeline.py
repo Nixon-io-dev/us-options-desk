@@ -425,6 +425,15 @@ class TestGitHubReleaseStoreAndStaticExport(unittest.TestCase):
             if method == "GET" and "/releases/assets/" in path:
                 aid = int(path.rsplit("/", 1)[1])
                 return (200, assets_bin[aid]) if aid in assets_bin else (404, b"")
+            if method == "PATCH" and "/releases/assets/" in path:
+                aid = int(path.rsplit("/", 1)[1])
+                req = json.loads(body.decode())
+                for rel in releases.values():
+                    for asset in rel["assets"]:
+                        if asset["id"] == aid:
+                            asset["name"] = req["name"]
+                            return 200, json.dumps(asset).encode()
+                return 404, b"{}"
             if method == "DELETE" and "/releases/assets/" in path:
                 aid = int(path.rsplit("/", 1)[1])
                 assets_bin.pop(aid, None)
@@ -444,9 +453,21 @@ class TestGitHubReleaseStoreAndStaticExport(unittest.TestCase):
             self.assertIn("archive-2026-12", releases)
             self.assertIn("live-data", releases)
 
-            # Update live status again to test asset replacement.
+            # Update live status again to test safe staging replacement.
             st.write_json("artifacts/sector.json", {"books": {}, "prices": {}})
             st.write_json("artifacts/sector.json", {"books": {}, "prices": {"2026-12-28": {"BOXX": 100.0}}})
+            self.assertEqual(st.read_json("artifacts/sector.json")["prices"]["2026-12-28"]["BOXX"], 100.0)
+            self.assertTrue(all(not a["name"].startswith("staging__") for a in releases["live-data"]["assets"]))
+
+            # Simulate failed staging upload (HTTP 502): existing asset must remain intact.
+            def fail_upload_req(method, url, headers, body=None, timeout=120):
+                if method == "POST" and "/assets" in url:
+                    return 502, b"bad gateway"
+                return fake_req(method, url, headers, body, timeout)
+
+            st_fail = storage.GitHubReleaseStore("u/r", "tok", cache_dir=cache, request_fn=fail_upload_req)
+            with patch("time.sleep"), self.assertRaises(RuntimeError):
+                st_fail.write_json("artifacts/sector.json", {"books": {}, "prices": {"bad": True}})
             self.assertEqual(st.read_json("artifacts/sector.json")["prices"]["2026-12-28"]["BOXX"], 100.0)
 
             # Query archived Parquet via DuckDB from GitHubReleaseStore.
@@ -470,8 +491,35 @@ class TestGitHubReleaseStoreAndStaticExport(unittest.TestCase):
             self.assertEqual(published["mode"], "static")
             self.assertEqual(published["archiveSlots"]["2026-12-28"], ["10:00"])
             self.assertEqual(published["sessions"][0][0], HOURS[0][0].isoformat())
+            self.assertIn("regime", published)
             self.assertTrue((out_dir / "index.html").exists())
             self.assertTrue((out_dir / ".nojekyll").exists())
+
+    def test_post_close_does_not_write_intraday_archive_and_alerts_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            st = storage.LocalStore(Path(tmp))
+            with patch.object(collector, "calendar", return_value=HOURS), patch.object(
+                collector, "collect", return_value=sample_rows()
+            ):
+                # Force off-hours run with archive_interval_minutes=0 (post-close behavior).
+                res = collector.run_intraday(st, now=et(28, 20, 30), force=True, archive_interval_minutes=0, headers={})
+            self.assertIsNone(res["archived"])
+            self.assertEqual(st.list_keys("archive/intraday"), [])
+
+            # Verify notify clears active alert on info/recovery and fixes timezone label.
+            import notify
+
+            notify.send_alert("故障", "测试", level="error", dedupe_key="post-close-job", store=st, now=et(28, 17, 0))
+            self.assertTrue(st.read_json("state/alerts.json")["post-close-job"]["active"])
+            notify.send_alert("日报", "完成", level="info", dedupe_key="post-close-job", store=st, now=et(28, 17, 30))
+            self.assertFalse(st.read_json("state/alerts.json")["post-close-job"]["active"])
+
+            notify.send_alert("日历", "异常", level="error", dedupe_key="intraday-calendar", store=st, now=et(28, 9, 30))
+            with patch.object(collector, "calendar", return_value=HOURS), patch.object(
+                collector, "collect", return_value=sample_rows()
+            ):
+                collector.run_intraday(st, now=et(28, 10, 0), headers={})
+            self.assertFalse(st.read_json("state/alerts.json")["intraday-calendar"]["active"])
 
 
 if __name__ == "__main__":

@@ -48,6 +48,7 @@ jobs:
         working-directory: web
         run: |
           node --experimental-strip-types tests/market.test.mjs
+          node --experimental-strip-types tests/boxx.test.mjs
           npm ci
           npx vite build
 
